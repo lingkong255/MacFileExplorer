@@ -249,7 +249,7 @@ final class BrowserModel {
         }
     }
 
-    // MARK: - 拷贝 / 剪切 / 粘贴
+    // MARK: - 拷贝 / 粘贴 / 移到这里
 
     /// 正在进行的耗时操作（显示在状态栏）
     private(set) var busyMessage: String?
@@ -257,36 +257,35 @@ final class BrowserModel {
     func copySelection() {
         let urls = selectedItems.map(\.url)
         guard !urls.isEmpty else { return }
-        FileClipboard.shared.write(urls, cut: false)
+        FileClipboard.write(urls)
     }
 
-    func cutSelection() {
+    /// 复制（⌘D）：不经过剪贴板，直接在当前文件夹里生成“xxx 副本”
+    func duplicateSelection() {
         let urls = selectedItems.map(\.url)
         guard !urls.isEmpty else { return }
-        FileClipboard.shared.write(urls, cut: true)
+        copy(urls, into: currentURL)
     }
 
     func selectAll() {
         selection = Set(items.map(\.id))
     }
 
-    /// 粘贴到当前文件夹：剪切来的是移动，拷贝来的是复制。重名时复制会自动改名为“xxx 副本”。
+    /// 粘贴（⌘V）：把剪贴板里的文件复制到当前文件夹。重名时自动改名为“xxx 副本”。
     func paste() {
-        let clipboard = FileClipboard.shared
-        let urls = clipboard.fileURLs
+        let urls = FileClipboard.fileURLs
         guard !urls.isEmpty else { return }
-        let folder = currentURL
+        copy(urls, into: currentURL)
+    }
 
-        if clipboard.hasPendingCut {
-            if move(urls, into: folder) {
-                clipboard.clearCut()
-                NSPasteboard.general.clearContents()
-                selection = Set(lastMove.map(\.to.path))
-            }
-            return
+    /// 移到这里（⌥⌘V）：把剪贴板里的文件移动到当前文件夹，和访达的做法一样。可以撤销。
+    func pasteMoving() {
+        let urls = FileClipboard.fileURLs
+        guard !urls.isEmpty else { return }
+        if move(urls, into: currentURL) {
+            FileClipboard.clear()   // 原位置已经没有这些文件了，剪贴板里的地址作废
+            selection = Set(lastMove.map(\.to.path))
         }
-
-        copy(urls, into: folder)
     }
 
     /// 在后台把项目复制进 folder

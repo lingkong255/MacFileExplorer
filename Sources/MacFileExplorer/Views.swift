@@ -264,7 +264,7 @@ struct NameCell: View {
                     .truncationMode(.middle)
             }
         }
-        .opacity((item.isHidden || FileClipboard.shared.isCut(item.id)) && !isRenaming ? 0.5 : 1)
+        .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
     }
 }
 
@@ -314,8 +314,10 @@ struct FileContextMenu: View {
         if ids.isEmpty {
             Button("新建文件") { model.newFile() }
             Button("新建文件夹") { model.newFolder() }
-            Button("粘贴") { model.paste() }
-                .disabled(FileClipboard.shared.fileURLs.isEmpty)
+            Button("粘贴项目") { model.paste() }
+                .disabled(FileClipboard.fileURLs.isEmpty)
+            Button("将项目移到这里") { model.pasteMoving() }
+                .disabled(FileClipboard.fileURLs.isEmpty)
             if model.canUndoMove {
                 Button("撤销上次移动") { model.undoLastMove() }
             }
@@ -344,16 +346,18 @@ struct FileContextMenu: View {
             }
             .disabled(ids.count != 1)
             Divider()
+            Button("复制") {
+                model.selection = ids
+                model.duplicateSelection()
+            }
             Button("拷贝") {
                 model.selection = ids
                 model.copySelection()
             }
-            Button("剪切") {
-                model.selection = ids
-                model.cutSelection()
-            }
-            Button("粘贴到当前文件夹") { model.paste() }
-                .disabled(FileClipboard.shared.fileURLs.isEmpty)
+            Button("粘贴项目到当前文件夹") { model.paste() }
+                .disabled(FileClipboard.fileURLs.isEmpty)
+            Button("将项目移到当前文件夹") { model.pasteMoving() }
+                .disabled(FileClipboard.fileURLs.isEmpty)
             Divider()
             if ids.allSatisfy(QuickAccessStore.shared.contains) {
                 Button("从快捷访问移除") { QuickAccessStore.shared.remove(Array(ids)) }

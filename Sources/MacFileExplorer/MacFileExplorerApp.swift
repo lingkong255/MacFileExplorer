@@ -52,6 +52,9 @@ struct BrowserCommands: Commands {
                 .disabled(model?.selection.isEmpty ?? true)
             Button("重命名") { model?.beginRename() }
                 .disabled(model?.selection.count != 1)
+            Button("复制") { model?.duplicateSelection() }
+                .keyboardShortcut("d", modifiers: .command)
+                .disabled(model?.selection.isEmpty ?? true)
             Button("移到废纸篓") { model?.trashSelection() }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(model?.selection.isEmpty ?? true)
@@ -70,15 +73,19 @@ struct BrowserCommands: Commands {
                 .disabled(model == nil)
         }
 
-        // 替换系统“编辑”菜单里的剪切 / 拷贝 / 粘贴 / 全选：
+        // 替换系统“编辑”菜单里的剪切 / 拷贝 / 粘贴 / 全选。
+        // 和访达一样：剪切只对文字有效，移动文件用“拷贝”+“将项目移到这里”（⌥⌘V）。
         // 正在输入文字（地址栏、重命名）时照常作用于文字，否则作用于文件。
         CommandGroup(replacing: .pasteboard) {
-            Button("剪切") { edit(#selector(NSText.cut(_:))) { model?.cutSelection() } }
+            Button("剪切") { edit(#selector(NSText.cut(_:))) {} }
                 .keyboardShortcut("x", modifiers: .command)
             Button("拷贝") { edit(#selector(NSText.copy(_:))) { model?.copySelection() } }
                 .keyboardShortcut("c", modifiers: .command)
             Button("粘贴") { edit(#selector(NSText.paste(_:))) { model?.paste() } }
                 .keyboardShortcut("v", modifiers: .command)
+            Button("将项目移到这里") { model?.pasteMoving() }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                .disabled(model == nil)
             Button("全选") { edit(#selector(NSText.selectAll(_:))) { model?.selectAll() } }
                 .keyboardShortcut("a", modifiers: .command)
         }

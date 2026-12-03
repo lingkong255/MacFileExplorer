@@ -84,12 +84,17 @@ final class BlankAreaMenuView: NSView {
         let menu = NSMenu()
         menu.addItem(ActionMenuItem("新建文件") { model.newFile() })
         menu.addItem(ActionMenuItem("新建文件夹") { model.newFolder() })
-        let pasteItem = ActionMenuItem("粘贴") { model.paste() }
-        if FileClipboard.shared.fileURLs.isEmpty {
-            pasteItem.target = nil   // 剪贴板里没有文件：显示为灰色
-            pasteItem.action = nil
+        let pasteItem = ActionMenuItem("粘贴项目") { model.paste() }
+        let moveItem = ActionMenuItem("将项目移到这里") { model.pasteMoving() }
+        if FileClipboard.fileURLs.isEmpty {
+            // 剪贴板里没有文件：显示为灰色
+            for item in [pasteItem, moveItem] {
+                item.target = nil
+                item.action = nil
+            }
         }
         menu.addItem(pasteItem)
+        menu.addItem(moveItem)
         if model.canUndoMove {
             menu.addItem(ActionMenuItem("撤销上次移动") { model.undoLastMove() })
         }
