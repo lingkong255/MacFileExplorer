@@ -29,9 +29,25 @@ final class BlankAreaMenuView: NSView {
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
+            if event.type == .leftMouseDown { self.prepareDragOut(event) }
             let handled = event.type == .keyDown ? self.handleKey(event) : self.handle(event)
             return handled ? nil : event
         }
+    }
+
+    /// 鼠标在文件列表的某一行上按下：记下接下来可能被拖走的文件，并让表格允许拖到应用外。
+    /// 按住的行在多选里就是整个选择，否则只有这一行。
+    private func prepareDragOut(_ event: NSEvent) {
+        guard let model, let window, event.window === window, let content = window.contentView else { return }
+        let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+        guard let table = fileTable(at: point, in: content) else { return }
+        let row = table.row(at: table.convert(event.locationInWindow, from: nil))
+        guard model.items.indices.contains(row) else { return }
+        let clicked = model.items[row]
+        let paths = model.selection.contains(clicked.id) && model.selection.count > 1
+            ? model.selectedItems.map(\.id)
+            : [clicked.id]
+        TableDragOut.prepare(table: table, paths: paths)
     }
 
     /// 焦点在文件列表上时按空格：打开“快速查看”预览

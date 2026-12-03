@@ -392,7 +392,9 @@ final class BrowserModel {
     /// 开始拖动某一项时携带的内容：它在多选里就带上整个选择，否则只带它自己
     func dragPayload(for item: FileItem) -> DraggedFiles {
         let paths = selection.contains(item.id) && selection.count > 1 ? selectedItems.map(\.id) : [item.id]
-        return DraggedFiles(paths: paths, primary: item.id)
+        let payload = DraggedFiles(paths: paths, primary: item.id)
+        ViewDragOut.lastPayload = payload
+        return payload
     }
 
     /// 拖到某个文件夹上松手

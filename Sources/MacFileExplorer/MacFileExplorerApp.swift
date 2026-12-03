@@ -17,6 +17,7 @@ struct MacFileExplorerApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 用 `swift run` 直接运行可执行文件时，也让它像正常 App 一样出现在 Dock 并获得焦点
+        ViewDragOut.install()   // 让图标视图里的文件也能按访达的方式拖到桌面
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
