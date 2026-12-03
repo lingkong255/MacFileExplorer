@@ -248,6 +248,94 @@ final class BrowserModel {
         }
     }
 
+    // MARK: - 拷贝 / 剪切 / 粘贴
+
+    /// 正在进行的耗时操作（显示在状态栏）
+    private(set) var busyMessage: String?
+
+    func copySelection() {
+        let urls = selectedItems.map(\.url)
+        guard !urls.isEmpty else { return }
+        FileClipboard.shared.write(urls, cut: false)
+    }
+
+    func cutSelection() {
+        let urls = selectedItems.map(\.url)
+        guard !urls.isEmpty else { return }
+        FileClipboard.shared.write(urls, cut: true)
+    }
+
+    func selectAll() {
+        selection = Set(items.map(\.id))
+    }
+
+    /// 粘贴到当前文件夹：剪切来的是移动，拷贝来的是复制。重名时复制会自动改名为“xxx 副本”。
+    func paste() {
+        let clipboard = FileClipboard.shared
+        let urls = clipboard.fileURLs
+        guard !urls.isEmpty else { return }
+        let folder = currentURL
+
+        if clipboard.hasPendingCut {
+            if move(urls, into: folder) {
+                clipboard.clearCut()
+                NSPasteboard.general.clearContents()
+                selection = Set(lastMove.map(\.to.path))
+            }
+            return
+        }
+
+        guard busyMessage == nil else { return }
+        busyMessage = "正在粘贴 \(urls.count) 项…"
+        Task {
+            // 大文件复制可能很久，放到后台做，界面不卡住
+            let result = await Task.detached { Self.copyItems(urls, into: folder) }.value
+            busyMessage = nil
+            if currentURL == folder {
+                reload()
+                selection = Set(result.created)
+            }
+            if !result.problems.isEmpty { errorMessage = result.problems.joined(separator: "\n") }
+        }
+    }
+
+    nonisolated private static func copyItems(_ urls: [URL], into folder: URL) -> (created: [String], problems: [String]) {
+        let fm = FileManager.default
+        var created: [String] = []
+        var problems: [String] = []
+        for source in urls {
+            let name = source.lastPathComponent
+            if folder.path == source.path || folder.path.hasPrefix(source.path + "/") {
+                problems.append("“\(name)”不能复制到它自己里面。")
+                continue
+            }
+            let destination = uniqueDestination(for: source, in: folder)
+            do {
+                try fm.copyItem(at: source, to: destination)
+                created.append(destination.standardizedFileURL.path)
+            } catch {
+                problems.append("“\(name)”复制失败：\(error.localizedDescription)")
+            }
+        }
+        return (created, problems)
+    }
+
+    /// 目标位置没有同名项目就用原名，否则依次尝试“xxx 副本”“xxx 副本 2”…
+    nonisolated private static func uniqueDestination(for source: URL, in folder: URL) -> URL {
+        let fm = FileManager.default
+        let original = folder.appendingPathComponent(source.lastPathComponent)
+        guard fm.fileExists(atPath: original.path) else { return original }
+        let ext = source.pathExtension
+        let base = source.deletingPathExtension().lastPathComponent
+        var n = 1
+        while true {
+            let stem = n == 1 ? "\(base) 副本" : "\(base) 副本 \(n)"
+            let candidate = folder.appendingPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
+            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            n += 1
+        }
+    }
+
     // MARK: - 拖拽移动
 
     /// 上一次拖拽移动的记录（原位置 → 新位置），用于撤销

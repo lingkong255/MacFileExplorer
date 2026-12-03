@@ -27,6 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct BrowserCommands: Commands {
     @FocusedValue(\.browser) private var model
 
+    private func edit(_ textAction: Selector, fileAction: () -> Void) {
+        if NSApp.keyWindow?.firstResponder is NSText {
+            NSApp.sendAction(textAction, to: nil, from: nil)
+        } else {
+            fileAction()
+        }
+    }
+
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("新建文件") { model?.newFile() }
@@ -60,6 +68,19 @@ struct BrowserCommands: Commands {
             Button("拷贝路径") { model?.copyPaths() }
                 .keyboardShortcut("c", modifiers: [.command, .option])
                 .disabled(model == nil)
+        }
+
+        // 替换系统“编辑”菜单里的剪切 / 拷贝 / 粘贴 / 全选：
+        // 正在输入文字（地址栏、重命名）时照常作用于文字，否则作用于文件。
+        CommandGroup(replacing: .pasteboard) {
+            Button("剪切") { edit(#selector(NSText.cut(_:))) { model?.cutSelection() } }
+                .keyboardShortcut("x", modifiers: .command)
+            Button("拷贝") { edit(#selector(NSText.copy(_:))) { model?.copySelection() } }
+                .keyboardShortcut("c", modifiers: .command)
+            Button("粘贴") { edit(#selector(NSText.paste(_:))) { model?.paste() } }
+                .keyboardShortcut("v", modifiers: .command)
+            Button("全选") { edit(#selector(NSText.selectAll(_:))) { model?.selectAll() } }
+                .keyboardShortcut("a", modifiers: .command)
         }
 
         CommandGroup(before: .toolbar) {

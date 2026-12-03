@@ -261,7 +261,7 @@ struct NameCell: View {
                     .truncationMode(.middle)
             }
         }
-        .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
+        .opacity((item.isHidden || FileClipboard.shared.isCut(item.id)) && !isRenaming ? 0.5 : 1)
     }
 }
 
@@ -311,6 +311,8 @@ struct FileContextMenu: View {
         if ids.isEmpty {
             Button("新建文件") { model.newFile() }
             Button("新建文件夹") { model.newFolder() }
+            Button("粘贴") { model.paste() }
+                .disabled(FileClipboard.shared.fileURLs.isEmpty)
             if model.canUndoMove {
                 Button("撤销上次移动") { model.undoLastMove() }
             }
@@ -338,6 +340,17 @@ struct FileContextMenu: View {
                 model.beginRename()
             }
             .disabled(ids.count != 1)
+            Divider()
+            Button("拷贝") {
+                model.selection = ids
+                model.copySelection()
+            }
+            Button("剪切") {
+                model.selection = ids
+                model.cutSelection()
+            }
+            Button("粘贴到当前文件夹") { model.paste() }
+                .disabled(FileClipboard.shared.fileURLs.isEmpty)
             Divider()
             if ids.allSatisfy(QuickAccessStore.shared.contains) {
                 Button("从快捷访问移除") { QuickAccessStore.shared.remove(Array(ids)) }
@@ -377,6 +390,10 @@ struct StatusBar: View {
             Text("\(model.items.count) 项")
             if !model.selection.isEmpty {
                 Text("已选择 \(model.selection.count) 项")
+            }
+            if let busy = model.busyMessage {
+                ProgressView().controlSize(.small)
+                Text(busy)
             }
             Spacer()
             if model.showHidden {

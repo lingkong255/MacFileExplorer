@@ -169,7 +169,7 @@ struct GridCell: View {
             }
         }
         .frame(width: FileGridView.cellWidth, height: FileGridView.cellHeight, alignment: .top)
-        .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
+        .opacity((item.isHidden || FileClipboard.shared.isCut(item.id)) && !isRenaming ? 0.5 : 1)
         .contentShape(Rectangle())
         .help(item.name)
         .draggable(model.dragPayload(for: item))
