@@ -1,0 +1,98 @@
+import AppKit
+import SwiftUI
+
+@main
+struct FileExplorerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .frame(minWidth: 760, minHeight: 420)
+        }
+        .commands { BrowserCommands() }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // 用 `swift run` 直接运行可执行文件时，也让它像正常 App 一样出现在 Dock 并获得焦点
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+struct BrowserCommands: Commands {
+    @FocusedValue(\.browser) private var model
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("新建文件") { model?.newFile() }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(model == nil)
+            Button("新建文件夹") { model?.newFolder() }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(model == nil)
+            Divider()
+            Button("打开") { model?.openSelection() }
+                .keyboardShortcut(.downArrow, modifiers: .command)
+                .disabled(model?.selection.isEmpty ?? true)
+            Button("快速查看") { if let model { QuickLookController.shared.toggle(for: model) } }
+                .keyboardShortcut("y", modifiers: .command)
+                .disabled(model?.selection.isEmpty ?? true)
+            Button("重命名") { model?.beginRename() }
+                .disabled(model?.selection.count != 1)
+            Button("移到废纸篓") { model?.trashSelection() }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(model?.selection.isEmpty ?? true)
+            Divider()
+            Button("加入快捷访问") { model?.addSelectionToQuickAccess() }
+                .keyboardShortcut("t", modifiers: [.command, .control])
+                .disabled(model == nil)
+            Button("在终端中打开") { model?.openInTerminal() }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+                .disabled(model == nil)
+            Button("拷贝路径") { model?.copyPaths() }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(model == nil)
+        }
+
+        CommandGroup(before: .toolbar) {
+            Button("图标") { model?.viewMode = .icons }
+                .keyboardShortcut("1", modifiers: .command)
+                .disabled(model == nil)
+            Button("列表") { model?.viewMode = .list }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(model == nil)
+            Divider()
+            Button(model?.showHidden == true ? "不显示隐藏文件" : "显示隐藏文件") {
+                model?.showHidden.toggle()
+            }
+            .keyboardShortcut(".", modifiers: [.command, .shift])
+            .disabled(model == nil)
+            Button("刷新") { model?.reload() }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(model == nil)
+            Divider()
+        }
+
+        CommandMenu("前往") {
+            Button("后退") { model?.goBack() }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!(model?.canGoBack ?? false))
+            Button("前进") { model?.goForward() }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!(model?.canGoForward ?? false))
+            Button("上级目录") { model?.goUp() }
+                .keyboardShortcut(.upArrow, modifiers: .command)
+                .disabled(!(model?.canGoUp ?? false))
+            Divider()
+            Button("个人") { model?.navigate(to: FileManager.default.homeDirectoryForCurrentUser) }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+            Button("前往文件夹…") { model?.pathFieldFocusRequest += 1 }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+        }
+    }
+}

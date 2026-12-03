@@ -1,0 +1,297 @@
+import AppKit
+import Observation
+
+enum ViewMode: String {
+    case list, icons
+}
+
+@MainActor
+@Observable
+final class BrowserModel {
+    /// 显示方式：列表或图标（缩略图），会被记住
+    var viewMode: ViewMode {
+        didSet { UserDefaults.standard.set(viewMode.rawValue, forKey: "viewMode") }
+    }
+    private(set) var currentURL: URL
+    private(set) var items: [FileItem] = []
+    var selection = Set<String>()
+    var sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)] {
+        didSet { applySort() }
+    }
+    var showHidden: Bool {
+        didSet {
+            UserDefaults.standard.set(showHidden, forKey: "showHidden")
+            reload()
+        }
+    }
+    /// 正在内联重命名的条目路径
+    var renamingPath: String?
+    var errorMessage: String?
+    /// 每次加 1，视图据此把焦点移到地址栏（⇧⌘G）
+    var pathFieldFocusRequest = 0
+
+    private var backStack: [URL] = []
+    private var forwardStack: [URL] = []
+    @ObservationIgnored private var watcher: DirectoryWatcher?
+
+    var canGoBack: Bool { !backStack.isEmpty }
+    var canGoForward: Bool { !forwardStack.isEmpty }
+    var canGoUp: Bool { currentURL.path != "/" }
+    var selectedItems: [FileItem] { items.filter { selection.contains($0.id) } }
+
+    init(url: URL = FileManager.default.homeDirectoryForCurrentUser) {
+        showHidden = UserDefaults.standard.bool(forKey: "showHidden")
+        viewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: "viewMode") ?? "") ?? .list
+        currentURL = url.standardizedFileURL
+        reload()
+        startWatching()
+    }
+
+    // MARK: - 列表
+
+    func reload() {
+        do {
+            let urls = try FileManager.default.contentsOfDirectory(
+                at: currentURL,
+                includingPropertiesForKeys: FileItem.resourceKeys,
+                options: showHidden ? [] : [.skipsHiddenFiles])
+            items = urls.compactMap(FileItem.init(url:))
+            applySort()
+            let ids = Set(items.map(\.id))
+            selection = selection.filter(ids.contains)
+        } catch {
+            items = []
+            selection = []
+            errorMessage = "无法读取 \(currentURL.path)：\(error.localizedDescription)"
+        }
+    }
+
+    private func applySort() {
+        let order = sortOrder
+        items.sort { a, b in
+            // 和资源管理器一样，文件夹永远排在前面
+            if a.isDirectory != b.isDirectory { return a.isDirectory }
+            for comparator in order {
+                switch comparator.compare(a, b) {
+                case .orderedAscending: return true
+                case .orderedDescending: return false
+                case .orderedSame: continue
+                }
+            }
+            return false
+        }
+    }
+
+    private func startWatching() {
+        watcher = DirectoryWatcher(url: currentURL) { [weak self] in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+    }
+
+    // MARK: - 导航
+
+    func navigate(to target: URL, recordHistory: Bool = true) {
+        let url = target.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            errorMessage = "路径不存在：\(url.path)"
+            return
+        }
+        guard isDir.boolValue else {
+            // 输入的是文件：进入它所在的文件夹并选中它
+            navigate(to: url.deletingLastPathComponent(), recordHistory: recordHistory)
+            selection = [url.path]
+            return
+        }
+        guard url != currentURL else { return }
+        if recordHistory {
+            backStack.append(currentURL)
+            forwardStack.removeAll()
+        }
+        currentURL = url
+        selection = []
+        renamingPath = nil
+        reload()
+        startWatching()
+    }
+
+    func navigate(toPath text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let url = expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded)
+            : currentURL.appendingPathComponent(expanded)
+        navigate(to: url)
+    }
+
+    func goBack() {
+        guard let url = backStack.popLast() else { return }
+        forwardStack.append(currentURL)
+        navigate(to: url, recordHistory: false)
+    }
+
+    func goForward() {
+        guard let url = forwardStack.popLast() else { return }
+        backStack.append(currentURL)
+        navigate(to: url, recordHistory: false)
+    }
+
+    func goUp() {
+        guard canGoUp else { return }
+        let child = currentURL.path
+        navigate(to: currentURL.deletingLastPathComponent())
+        selection = [child]
+    }
+
+    // MARK: - 打开
+
+    func open(_ item: FileItem) {
+        if item.isDirectory {
+            navigate(to: item.url)
+        } else {
+            NSWorkspace.shared.open(item.url)
+        }
+    }
+
+    func open(ids: Set<String>) {
+        let targets = items.filter { ids.contains($0.id) }
+        if targets.count == 1 {
+            open(targets[0])
+        } else {
+            // 多选时只打开文件，避免一次跳进多个文件夹
+            targets.filter { !$0.isDirectory }.forEach { NSWorkspace.shared.open($0.url) }
+        }
+    }
+
+    func openSelection() { open(ids: selection) }
+
+    // MARK: - 新建
+
+    func newFile() { create(baseName: "未命名", ext: "txt", directory: false) }
+    func newFolder() { create(baseName: "未命名文件夹", ext: nil, directory: true) }
+
+    private func create(baseName: String, ext: String?, directory: Bool) {
+        renamingPath = nil
+        for n in 1...999 {
+            let stem = n == 1 ? baseName : "\(baseName) \(n)"
+            let name = ext.map { "\(stem).\($0)" } ?? stem
+            let url = currentURL.appendingPathComponent(name)
+            // mkdir / O_EXCL 都是原子操作：已存在时返回 EEXIST，绝不会覆盖已有文件
+            let result: Int32
+            if directory {
+                result = mkdir(url.path, 0o755)
+            } else {
+                let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+                if fd >= 0 { close(fd) }
+                result = fd >= 0 ? 0 : -1
+            }
+            if result == 0 {
+                reload()
+                selection = [url.path]
+                renamingPath = url.path   // 创建后立刻进入重命名，和资源管理器一致
+                return
+            }
+            if errno != EEXIST {
+                errorMessage = "无法在此创建\(directory ? "文件夹" : "文件")：\(String(cString: strerror(errno)))"
+                return
+            }
+        }
+        errorMessage = "同名文件太多，请先重命名一些。"
+    }
+
+    // MARK: - 重命名 / 删除
+
+    func beginRename() {
+        guard selection.count == 1, let id = selection.first else { return }
+        renamingPath = id
+    }
+
+    func commitRename(_ item: FileItem, to newName: String) {
+        guard renamingPath == item.id else { return }
+        renamingPath = nil
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != item.name else { return }
+        guard !name.contains("/"), !name.contains(":") else {
+            errorMessage = "名称不能包含“/”或“:”。"
+            return
+        }
+        let dest = item.url.deletingLastPathComponent().appendingPathComponent(name)
+        // 只改大小写时目标路径“已存在”（APFS 默认不区分大小写），允许这种情况
+        if FileManager.default.fileExists(atPath: dest.path),
+           name.lowercased() != item.name.lowercased() {
+            errorMessage = "已存在名为“\(name)”的项目。"
+            return
+        }
+        do {
+            try FileManager.default.moveItem(at: item.url, to: dest)
+            reload()
+            selection = [dest.standardizedFileURL.path]
+        } catch {
+            errorMessage = "重命名失败：\(error.localizedDescription)"
+        }
+    }
+
+    func cancelRename() { renamingPath = nil }
+
+    func trashSelection() {
+        // 正在地址栏或重命名框里输入时，不响应 ⌘⌫
+        if renamingPath != nil || NSApp.keyWindow?.firstResponder is NSText { return }
+        var failed: [String] = []
+        for item in selectedItems {
+            do { try FileManager.default.trashItem(at: item.url, resultingItemURL: nil) }
+            catch { failed.append(item.name) }
+        }
+        reload()
+        if !failed.isEmpty {
+            errorMessage = "以下项目未能移到废纸篓：\(failed.joined(separator: "、"))"
+        }
+    }
+
+    // MARK: - 侧边栏 / 快捷访问
+
+    /// 点击侧边栏条目：文件夹就进入，文件（或 .app 等包）就用默认应用打开
+    func openFromSidebar(_ path: String) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir) else {
+            errorMessage = "“\(path)”已不存在。可以右键把它从快捷访问移除。"
+            return
+        }
+        let url = URL(fileURLWithPath: path)
+        if isDir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path) {
+            navigate(to: url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// 把选中的项目加入快捷访问；没有选中时加入当前文件夹
+    func addSelectionToQuickAccess() {
+        let paths = selectedItems.map(\.id)
+        QuickAccessStore.shared.add(paths.isEmpty ? [currentURL.path] : paths)
+    }
+
+    // MARK: - 其他
+
+    func revealInFinder() {
+        let urls = selectedItems.map(\.url)
+        if urls.isEmpty {
+            NSWorkspace.shared.open(currentURL)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting(urls)
+        }
+    }
+
+    func copyPaths() {
+        let paths = selectedItems.map(\.url.path)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(paths.isEmpty ? currentURL.path : paths.joined(separator: "\n"),
+                                       forType: .string)
+    }
+
+    func openInTerminal() {
+        let terminal = URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app")
+        NSWorkspace.shared.open([currentURL], withApplicationAt: terminal,
+                                configuration: NSWorkspace.OpenConfiguration())
+    }
+}

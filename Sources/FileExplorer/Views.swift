@@ -1,0 +1,380 @@
+import AppKit
+import SwiftUI
+
+struct ContentView: View {
+    @ViewState private var model = BrowserModel()
+    @ViewState private var pathText = ""
+    @FocusState private var pathFieldFocused: Bool
+
+    var body: some View {
+        NavigationSplitView {
+            SidebarView(model: model)
+                .navigationSplitViewColumnWidth(min: 160, ideal: 190)
+        } detail: {
+            Group {
+                switch model.viewMode {
+                case .list: FileTableView(model: model)
+                case .icons: FileGridView(model: model)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { StatusBar(model: model) }
+            .onChange(of: model.selection) { _, _ in QuickLookController.shared.refresh(for: model) }
+            .onChange(of: model.items) { _, _ in QuickLookController.shared.refresh(for: model) }
+        }
+        .navigationTitle(model.currentURL.path == "/" ? "/" : model.currentURL.lastPathComponent)
+        .toolbar { toolbar }
+        .focusedSceneValue(\.browser, model)
+        .onAppear { pathText = model.currentURL.path }
+        .onChange(of: model.currentURL) { _, url in pathText = url.path }
+        .onChange(of: model.pathFieldFocusRequest) { _, _ in pathFieldFocused = true }
+        .alert("出错了", isPresented: Binding(
+            get: { model.errorMessage != nil },
+            set: { if !$0 { model.errorMessage = nil } }
+        )) {
+            Button("好") { model.errorMessage = nil }
+        } message: {
+            Text(model.errorMessage ?? "")
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button { model.goBack() } label: { Label("后退", systemImage: "chevron.left") }
+                .disabled(!model.canGoBack).help("后退 ⌘[")
+            Button { model.goForward() } label: { Label("前进", systemImage: "chevron.right") }
+                .disabled(!model.canGoForward).help("前进 ⌘]")
+            Button { model.goUp() } label: { Label("上级目录", systemImage: "arrow.up") }
+                .disabled(!model.canGoUp).help("上级目录 ⌘↑")
+        }
+        ToolbarItem(placement: .principal) {
+            TextField("路径", text: $pathText)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+                .frame(minWidth: 260, idealWidth: 480, maxWidth: 700)
+                .focused($pathFieldFocused)
+                .onSubmit {
+                    model.navigate(toPath: pathText)
+                    pathText = model.currentURL.path
+                    pathFieldFocused = false
+                }
+                .onExitCommand {
+                    pathText = model.currentURL.path
+                    pathFieldFocused = false
+                }
+                .help("输入路径后回车跳转，支持 ~ ；⇧⌘G 聚焦")
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Picker("显示方式", selection: $model.viewMode) {
+                Label("图标", systemImage: "square.grid.2x2").tag(ViewMode.icons)
+                Label("列表", systemImage: "list.bullet").tag(ViewMode.list)
+            }
+            .pickerStyle(.segmented)
+            .help("图标 ⌘1 / 列表 ⌘2")
+            Button { model.newFile() } label: { Label("新建文件", systemImage: "doc.badge.plus") }
+                .help("新建文件 ⌥⌘N")
+            Button { model.newFolder() } label: { Label("新建文件夹", systemImage: "folder.badge.plus") }
+                .help("新建文件夹 ⇧⌘N")
+            Toggle(isOn: $model.showHidden) {
+                Label("显示隐藏文件", systemImage: model.showHidden ? "eye" : "eye.slash")
+            }
+            .toggleStyle(.button)
+            .help(model.showHidden ? "正在显示隐藏文件（⇧⌘. 切换）" : "隐藏文件已隐藏（⇧⌘. 切换）")
+        }
+    }
+}
+
+// MARK: - 侧边栏
+
+struct Place: Identifiable, Hashable {
+    let name: String
+    let icon: String
+    let url: URL
+    var id: String { url.path }
+
+    static var favorites: [Place] {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        return [
+            Place(name: "个人", icon: "house", url: home),
+            Place(name: "桌面", icon: "menubar.dock.rectangle", url: home.appendingPathComponent("Desktop")),
+            Place(name: "文稿", icon: "doc", url: home.appendingPathComponent("Documents")),
+            Place(name: "下载", icon: "arrow.down.circle", url: home.appendingPathComponent("Downloads")),
+            Place(name: "应用程序", icon: "square.grid.2x2", url: URL(fileURLWithPath: "/Applications")),
+            Place(name: "资源库", icon: "building.columns", url: home.appendingPathComponent("Library")),
+        ]
+    }
+
+    static var volumes: [Place] {
+        let urls = FileManager.default.mountedVolumeURLs(
+            includingResourceValuesForKeys: [.volumeLocalizedNameKey],
+            options: [.skipHiddenVolumes]) ?? []
+        return urls.map { url in
+            let name = (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName)
+                ?? url.lastPathComponent
+            return Place(name: name, icon: url.path == "/" ? "internaldrive" : "externaldrive",
+                         url: url.standardizedFileURL)
+        }
+    }
+}
+
+struct SidebarView: View {
+    let model: BrowserModel
+    @ViewState private var volumes: [Place] = []
+    private let quickAccess = QuickAccessStore.shared
+
+    var body: some View {
+        List(selection: Binding<String?>(
+            get: { model.currentURL.path },
+            set: { if let path = $0 { model.openFromSidebar(path) } }
+        )) {
+            Section("个人收藏") {
+                ForEach(Place.favorites) { place in
+                    Label(place.name, systemImage: place.icon).tag(place.id)
+                }
+            }
+            if !quickAccess.paths.isEmpty {
+                Section("快捷访问") {
+                    ForEach(quickAccess.paths, id: \.self) { path in
+                        QuickAccessRow(path: path)
+                            .tag(path)
+                            .contextMenu {
+                                Button("从快捷访问移除") { quickAccess.remove([path]) }
+                                Button("在访达中显示") {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                }
+                            }
+                    }
+                    .onMove { quickAccess.move(from: $0, to: $1) }   // 拖动排序
+                }
+            }
+            Section("位置") {
+                ForEach(volumes) { place in
+                    Label(place.name, systemImage: place.icon).tag(place.id)
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .onAppear { volumes = Place.volumes }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            volumes = Place.volumes
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            volumes = Place.volumes
+        }
+    }
+}
+
+// MARK: - 文件列表
+
+struct FileTableView: View {
+    @Bindable var model: BrowserModel
+
+    var body: some View {
+        Table(model.items, selection: $model.selection, sortOrder: $model.sortOrder) {
+            TableColumn("名称", value: \.name, comparator: .localizedStandard) { item in
+                NameCell(item: item, model: model)
+            }
+            .width(min: 200, ideal: 340)
+
+            TableColumn("修改日期", value: \.modified) { item in
+                Text(item.modified, format: .dateTime.year().month().day().hour().minute())
+                    .foregroundStyle(.secondary)
+                    .opacity(item.isHidden ? 0.6 : 1)
+            }
+            .width(min: 120, ideal: 160)
+
+            TableColumn("大小", value: \.size) { item in
+                Text(item.isDirectory ? "--" : ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+                    .foregroundStyle(.secondary)
+                    .opacity(item.isHidden ? 0.6 : 1)
+            }
+            .width(min: 60, ideal: 80)
+
+            TableColumn("种类", value: \.kind) { item in
+                Text(item.kind)
+                    .foregroundStyle(.secondary)
+                    .opacity(item.isHidden ? 0.6 : 1)
+            }
+            .width(min: 80, ideal: 140)
+        }
+        .contextMenu(forSelectionType: String.self) { ids in
+            FileContextMenu(model: model, ids: ids)
+        } primaryAction: { ids in
+            model.open(ids: ids)   // 双击
+        }
+        .onKeyPress(.return) {
+            guard model.renamingPath == nil, !model.selection.isEmpty else { return .ignored }
+            model.openSelection()
+            return .handled
+        }
+        .onKeyPress(KeyEquivalent(Character(UnicodeScalar(NSF2FunctionKey)!))) {
+            model.beginRename()
+            return .handled
+        }
+        .background(BlankAreaContextMenu(model: model))
+    }
+}
+
+struct NameCell: View {
+    let item: FileItem
+    let model: BrowserModel
+
+    private var isRenaming: Bool { model.renamingPath == item.id }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(nsImage: IconCache.shared.icon(for: item))
+                .resizable()
+                .frame(width: 16, height: 16)
+            if isRenaming {
+                RenameField(item: item, model: model)
+            } else {
+                Text(item.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+        }
+        .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
+    }
+}
+
+/// 内联重命名输入框，列表和图标两种显示方式共用
+struct RenameField: View {
+    let item: FileItem
+    let model: BrowserModel
+    @ViewState private var draft = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("名称", text: $draft)
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .onSubmit { model.commitRename(item, to: draft) }
+            .onExitCommand { model.cancelRename() }
+            .onChange(of: focused) { _, isFocused in
+                // 点到别处时提交，行为与资源管理器一致
+                if !isFocused { model.commitRename(item, to: draft) }
+            }
+            .task {
+                draft = item.name
+                try? await Task.sleep(for: .milliseconds(30))
+                focused = true
+                try? await Task.sleep(for: .milliseconds(30))
+                selectBaseName()
+            }
+    }
+
+    /// 像访达一样，重命名时只选中扩展名前面的部分
+    private func selectBaseName() {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView else { return }
+        let ns = item.name as NSString
+        let length = item.isDirectory || ns.pathExtension.isEmpty
+            ? ns.length
+            : (ns.deletingPathExtension as NSString).length
+        editor.setSelectedRange(NSRange(location: 0, length: length))
+    }
+}
+
+/// 右键菜单，列表和图标两种显示方式共用。ids 为空表示右键点在空白处。
+struct FileContextMenu: View {
+    @Bindable var model: BrowserModel
+    let ids: Set<String>
+
+    var body: some View {
+        if ids.isEmpty {
+            Button("新建文件") { model.newFile() }
+            Button("新建文件夹") { model.newFolder() }
+            Divider()
+            Toggle("显示隐藏文件", isOn: $model.showHidden)
+            Divider()
+            if QuickAccessStore.shared.contains(model.currentURL.path) {
+                Button("将此文件夹从快捷访问移除") { QuickAccessStore.shared.remove([model.currentURL.path]) }
+            } else {
+                Button("将此文件夹加入快捷访问") { QuickAccessStore.shared.add([model.currentURL.path]) }
+            }
+            Divider()
+            Button("在终端中打开") { model.openInTerminal() }
+            Button("在访达中显示") { model.revealInFinder() }
+            Button("拷贝当前路径") { model.copyPaths() }
+            Button("刷新") { model.reload() }
+        } else {
+            Button("打开") { model.open(ids: ids) }
+            Button("快速查看") {
+                model.selection = ids
+                QuickLookController.shared.toggle(for: model)
+            }
+            Button("重命名") {
+                model.selection = ids
+                model.beginRename()
+            }
+            .disabled(ids.count != 1)
+            Divider()
+            if ids.allSatisfy(QuickAccessStore.shared.contains) {
+                Button("从快捷访问移除") { QuickAccessStore.shared.remove(Array(ids)) }
+            } else {
+                Button("加入快捷访问") {
+                    // 按列表里的显示顺序加入
+                    QuickAccessStore.shared.add(model.items.map(\.id).filter(ids.contains))
+                }
+            }
+            Button("在访达中显示") {
+                model.selection = ids
+                model.revealInFinder()
+            }
+            Button("拷贝路径") {
+                model.selection = ids
+                model.copyPaths()
+            }
+            Divider()
+            Button("移到废纸篓") {
+                model.selection = ids
+                model.trashSelection()
+            }
+            Divider()
+            // 右键文件时也能新建（在当前文件夹里），不必非要找空白处
+            Button("新建文件") { model.newFile() }
+            Button("新建文件夹") { model.newFolder() }
+            Toggle("显示隐藏文件", isOn: $model.showHidden)
+        }
+    }
+}
+
+struct StatusBar: View {
+    let model: BrowserModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("\(model.items.count) 项")
+            if !model.selection.isEmpty {
+                Text("已选择 \(model.selection.count) 项")
+            }
+            Spacer()
+            if model.showHidden {
+                Label("正在显示隐藏文件", systemImage: "eye").labelStyle(.titleAndIcon)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(.bar)
+    }
+}
+
+// MARK: - 菜单命令传值
+
+struct BrowserFocusedKey: FocusedValueKey {
+    typealias Value = BrowserModel
+}
+
+extension FocusedValues {
+    var browser: BrowserModel? {
+        get { self[BrowserFocusedKey.self] }
+        set { self[BrowserFocusedKey.self] = newValue }
+    }
+}
+
+/// 新版 SDK 中 `@State` 解析为宏，而宏插件只随完整 Xcode 提供；
+/// 用类型别名直接引用同名的属性包装器，这样只装 Command Line Tools 也能编译。
+typealias ViewState = SwiftUI.State
