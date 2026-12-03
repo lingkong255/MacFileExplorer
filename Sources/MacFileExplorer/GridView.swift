@@ -134,6 +134,8 @@ struct GridCell: View {
     let item: FileItem
     let model: BrowserModel
     let isSelected: Bool
+    /// 有东西正拖到这个文件夹上方
+    @ViewState private var dropTargeted = false
 
     private var isRenaming: Bool { model.renamingPath == item.id }
 
@@ -142,8 +144,13 @@ struct GridCell: View {
             ThumbnailView(item: item)
                 .frame(width: 76, height: 76)
                 .padding(4)
-                .background(isSelected ? Color.primary.opacity(0.12) : .clear,
+                .background(isSelected || dropTargeted ? Color.primary.opacity(0.12) : .clear,
                             in: RoundedRectangle(cornerRadius: 6))
+                .overlay {
+                    if dropTargeted {
+                        RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor, lineWidth: 2)
+                    }
+                }
             if isRenaming {
                 RenameField(item: item, model: model)
                     .font(.callout)
@@ -165,6 +172,25 @@ struct GridCell: View {
         .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
         .contentShape(Rectangle())
         .help(item.name)
+        .draggable(model.dragPayload(for: item))
+        .modifier(FolderDropTarget(item: item, model: model, isTargeted: $dropTargeted))
+    }
+}
+
+/// 只有文件夹才接收拖放
+struct FolderDropTarget: ViewModifier {
+    let item: FileItem
+    let model: BrowserModel
+    @Binding var isTargeted: Bool
+
+    func body(content: Content) -> some View {
+        if item.isDirectory {
+            content.dropDestination(for: DraggedFiles.self) { payloads, _ in
+                model.drop(payloads, into: item.url)
+            } isTargeted: { isTargeted = $0 }
+        } else {
+            content
+        }
     }
 }
 

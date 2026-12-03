@@ -84,6 +84,9 @@ final class BlankAreaMenuView: NSView {
         let menu = NSMenu()
         menu.addItem(ActionMenuItem("新建文件") { model.newFile() })
         menu.addItem(ActionMenuItem("新建文件夹") { model.newFolder() })
+        if model.canUndoMove {
+            menu.addItem(ActionMenuItem("撤销上次移动") { model.undoLastMove() })
+        }
         menu.addItem(.separator())
         let hidden = ActionMenuItem("显示隐藏文件") { model.showHidden.toggle() }
         hidden.state = model.showHidden ? .on : .off

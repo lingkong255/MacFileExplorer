@@ -248,6 +248,87 @@ final class BrowserModel {
         }
     }
 
+    // MARK: - 拖拽移动
+
+    /// 上一次拖拽移动的记录（原位置 → 新位置），用于撤销
+    private(set) var lastMove: [(from: URL, to: URL)] = []
+    var canUndoMove: Bool { !lastMove.isEmpty }
+
+    /// 把拖过来的项目移进 folder。不会覆盖同名项目，也不允许把文件夹移进它自己里面。
+    @discardableResult
+    func move(_ dropped: [URL], into folder: URL) -> Bool {
+        let fm = FileManager.default
+        let folder = folder.standardizedFileURL
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else { return false }
+
+        var seen = Set<String>()
+        let sources = dropped.filter(\.isFileURL).map(\.standardizedFileURL).filter { seen.insert($0.path).inserted }
+        NSLog("move: %d item(s) -> %@ : %@", sources.count, folder.path, sources.map(\.path).joined(separator: ", "))
+
+        var moved: [(from: URL, to: URL)] = []
+        var problems: [String] = []
+        for source in sources {
+            let name = source.lastPathComponent
+            if source.deletingLastPathComponent().path == folder.path { continue }   // 本来就在这个文件夹里
+            if folder.path == source.path || folder.path.hasPrefix(source.path + "/") {
+                problems.append("“\(name)”不能移到它自己里面。")
+                continue
+            }
+            let destination = folder.appendingPathComponent(name)
+            if fm.fileExists(atPath: destination.path) {
+                problems.append("“\(folder.lastPathComponent)”里已经有名为“\(name)”的项目，未移动。")
+                continue
+            }
+            do {
+                try fm.moveItem(at: source, to: destination)
+                moved.append((source, destination))
+                QuickAccessStore.shared.replace(source.path, with: destination.path)
+            } catch {
+                problems.append("“\(name)”移动失败：\(error.localizedDescription)")
+            }
+        }
+        if !moved.isEmpty { lastMove = moved }
+        reload()
+        if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
+        return !moved.isEmpty
+    }
+
+    /// 开始拖动某一项时携带的内容：它在多选里就带上整个选择，否则只带它自己
+    func dragPayload(for item: FileItem) -> DraggedFiles {
+        let paths = selection.contains(item.id) && selection.count > 1 ? selectedItems.map(\.id) : [item.id]
+        NSLog("drag start: %@", paths.joined(separator: ", "))
+        return DraggedFiles(paths: paths)
+    }
+
+    /// 拖到某个文件夹上松手
+    @discardableResult
+    func drop(_ payloads: [DraggedFiles], into folder: URL) -> Bool {
+        NSLog("drop: %d payload(s) onto %@", payloads.count, folder.path)
+        return move(payloads.flatMap(\.paths).map { URL(fileURLWithPath: $0) }, into: folder)
+    }
+
+    /// 把上一次拖拽移动的项目放回原处
+    func undoLastMove() {
+        let fm = FileManager.default
+        var problems: [String] = []
+        for (from, to) in lastMove.reversed() {
+            if fm.fileExists(atPath: from.path) {
+                problems.append("原位置已经有“\(from.lastPathComponent)”，未放回。")
+                continue
+            }
+            do {
+                try fm.moveItem(at: to, to: from)
+                QuickAccessStore.shared.replace(to.path, with: from.path)
+            } catch {
+                problems.append("“\(from.lastPathComponent)”放回失败：\(error.localizedDescription)")
+            }
+        }
+        lastMove = []
+        reload()
+        if !problems.isEmpty { errorMessage = problems.joined(separator: "\n") }
+    }
+
     // MARK: - 侧边栏 / 快捷访问
 
     /// 点击侧边栏条目：文件夹就进入，文件（或 .app 等包）就用默认应用打开

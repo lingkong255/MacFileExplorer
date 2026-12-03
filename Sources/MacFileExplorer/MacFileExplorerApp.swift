@@ -47,6 +47,9 @@ struct BrowserCommands: Commands {
             Button("移到废纸篓") { model?.trashSelection() }
                 .keyboardShortcut(.delete, modifiers: .command)
                 .disabled(model?.selection.isEmpty ?? true)
+            Button("撤销上次移动") { model?.undoLastMove() }
+                .keyboardShortcut("z", modifiers: [.command, .option])
+                .disabled(!(model?.canUndoMove ?? false))
             Divider()
             Button("加入快捷访问") { model?.addSelectionToQuickAccess() }
                 .keyboardShortcut("t", modifiers: [.command, .control])

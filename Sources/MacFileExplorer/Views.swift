@@ -17,6 +17,7 @@ struct ContentView: View {
                 case .icons: FileGridView(model: model)
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { addressBar }
             .safeAreaInset(edge: .bottom, spacing: 0) { StatusBar(model: model) }
             .onChange(of: model.selection) { _, _ in QuickLookController.shared.refresh(for: model) }
             .onChange(of: model.items) { _, _ in QuickLookController.shared.refresh(for: model) }
@@ -37,21 +38,13 @@ struct ContentView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            Button { model.goBack() } label: { Label("后退", systemImage: "chevron.left") }
-                .disabled(!model.canGoBack).help("后退 ⌘[")
-            Button { model.goForward() } label: { Label("前进", systemImage: "chevron.right") }
-                .disabled(!model.canGoForward).help("前进 ⌘]")
-            Button { model.goUp() } label: { Label("上级目录", systemImage: "arrow.up") }
-                .disabled(!model.canGoUp).help("上级目录 ⌘↑")
-        }
-        ToolbarItem(placement: .principal) {
+    /// 地址栏单独占一行（像资源管理器那样），不放进工具栏：
+    /// 窗口变窄时工具栏按钮不会被它挤进右上角的 » 溢出菜单里。
+    private var addressBar: some View {
+        VStack(spacing: 0) {
             TextField("路径", text: $pathText)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
-                .frame(minWidth: 260, idealWidth: 480, maxWidth: 700)
                 .focused($pathFieldFocused)
                 .onSubmit {
                     model.navigate(toPath: pathText)
@@ -63,6 +56,22 @@ struct ContentView: View {
                     pathFieldFocused = false
                 }
                 .help("输入路径后回车跳转，支持 ~ ；⇧⌘G 聚焦")
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            Divider()
+        }
+        .background(.bar)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button { model.goBack() } label: { Label("后退", systemImage: "chevron.left") }
+                .disabled(!model.canGoBack).help("后退 ⌘[")
+            Button { model.goForward() } label: { Label("前进", systemImage: "chevron.right") }
+                .disabled(!model.canGoForward).help("前进 ⌘]")
+            Button { model.goUp() } label: { Label("上级目录", systemImage: "arrow.up") }
+                .disabled(!model.canGoUp).help("上级目录 ⌘↑")
         }
         ToolbarItemGroup(placement: .primaryAction) {
             Picker("显示方式", selection: $model.viewMode) {
@@ -131,6 +140,7 @@ struct SidebarView: View {
             Section("个人收藏") {
                 ForEach(Place.favorites) { place in
                     Label(place.name, systemImage: place.icon).tag(place.id)
+                        .dropDestination(for: DraggedFiles.self) { payloads, _ in model.drop(payloads, into: place.url) }
                 }
             }
             if !quickAccess.paths.isEmpty {
@@ -138,6 +148,10 @@ struct SidebarView: View {
                     ForEach(quickAccess.paths, id: \.self) { path in
                         QuickAccessRow(path: path)
                             .tag(path)
+                            // 目标不是文件夹时 move 会直接拒绝
+                            .dropDestination(for: DraggedFiles.self) { payloads, _ in
+                                model.drop(payloads, into: URL(fileURLWithPath: path))
+                            }
                             .contextMenu {
                                 Button("从快捷访问移除") { quickAccess.remove([path]) }
                                 Button("在访达中显示") {
@@ -171,7 +185,7 @@ struct FileTableView: View {
     @Bindable var model: BrowserModel
 
     var body: some View {
-        Table(model.items, selection: $model.selection, sortOrder: $model.sortOrder) {
+        Table(of: FileItem.self, selection: $model.selection, sortOrder: $model.sortOrder) {
             TableColumn("名称", value: \.name, comparator: .localizedStandard) { item in
                 NameCell(item: item, model: model)
             }
@@ -197,6 +211,18 @@ struct FileTableView: View {
                     .opacity(item.isHidden ? 0.6 : 1)
             }
             .width(min: 80, ideal: 140)
+        } rows: {
+            ForEach(model.items) { item in
+                // 每一行都能拖走；文件夹行还能接收拖过来的项目
+                if item.isDirectory {
+                    TableRow(item)
+                        .draggable(model.dragPayload(for: item))
+                        .dropDestination(for: DraggedFiles.self) { payloads in model.drop(payloads, into: item.url) }
+                } else {
+                    TableRow(item)
+                        .draggable(model.dragPayload(for: item))
+                }
+            }
         }
         .contextMenu(forSelectionType: String.self) { ids in
             FileContextMenu(model: model, ids: ids)
@@ -285,6 +311,9 @@ struct FileContextMenu: View {
         if ids.isEmpty {
             Button("新建文件") { model.newFile() }
             Button("新建文件夹") { model.newFolder() }
+            if model.canUndoMove {
+                Button("撤销上次移动") { model.undoLastMove() }
+            }
             Divider()
             Toggle("显示隐藏文件", isOn: $model.showHidden)
             Divider()

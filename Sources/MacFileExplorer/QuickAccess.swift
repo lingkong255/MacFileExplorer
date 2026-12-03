@@ -27,6 +27,12 @@ final class QuickAccessStore {
         paths.removeAll(where: removed.contains)
     }
 
+    /// 项目被移动后，让快捷访问跟着指向新位置
+    func replace(_ old: String, with new: String) {
+        guard let index = paths.firstIndex(of: old) else { return }
+        if paths.contains(new) { paths.remove(at: index) } else { paths[index] = new }
+    }
+
     func move(from source: IndexSet, to destination: Int) {
         paths.move(fromOffsets: source, toOffset: destination)
     }
