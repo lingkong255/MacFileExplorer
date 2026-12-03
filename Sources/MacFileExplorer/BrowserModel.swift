@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import UniformTypeIdentifiers
 
 enum ViewMode: String {
     case list, icons
@@ -285,8 +286,16 @@ final class BrowserModel {
             return
         }
 
-        guard busyMessage == nil else { return }
-        busyMessage = "正在粘贴 \(urls.count) 项…"
+        copy(urls, into: folder)
+    }
+
+    /// 在后台把项目复制进 folder
+    private func copy(_ urls: [URL], into folder: URL) {
+        guard busyMessage == nil else {
+            errorMessage = "上一次复制还没完成，请稍后再试。"
+            return
+        }
+        busyMessage = "正在复制 \(urls.count) 项…"
         Task {
             // 大文件复制可能很久，放到后台做，界面不卡住
             let result = await Task.detached { Self.copyItems(urls, into: folder) }.value
@@ -352,7 +361,6 @@ final class BrowserModel {
 
         var seen = Set<String>()
         let sources = dropped.filter(\.isFileURL).map(\.standardizedFileURL).filter { seen.insert($0.path).inserted }
-        NSLog("move: %d item(s) -> %@ : %@", sources.count, folder.path, sources.map(\.path).joined(separator: ", "))
 
         var moved: [(from: URL, to: URL)] = []
         var problems: [String] = []
@@ -385,15 +393,47 @@ final class BrowserModel {
     /// 开始拖动某一项时携带的内容：它在多选里就带上整个选择，否则只带它自己
     func dragPayload(for item: FileItem) -> DraggedFiles {
         let paths = selection.contains(item.id) && selection.count > 1 ? selectedItems.map(\.id) : [item.id]
-        NSLog("drag start: %@", paths.joined(separator: ", "))
-        return DraggedFiles(paths: paths)
+        return DraggedFiles(paths: paths, primary: item.id)
     }
 
     /// 拖到某个文件夹上松手
     @discardableResult
     func drop(_ payloads: [DraggedFiles], into folder: URL) -> Bool {
-        NSLog("drop: %d payload(s) onto %@", payloads.count, folder.path)
-        return move(payloads.flatMap(\.paths).map { URL(fileURLWithPath: $0) }, into: folder)
+        return drop(urls: payloads.flatMap(\.paths).map { URL(fileURLWithPath: $0) }, into: folder)
+    }
+
+    /// 拖放的统一入口。和访达一样：同一个磁盘上是移动，跨磁盘（如 U 盘）是复制。
+    @discardableResult
+    func drop(urls: [URL], into folder: URL) -> Bool {
+        let targetVolume = Self.volumeID(of: folder)
+        var sameDisk: [URL] = []
+        var otherDisk: [URL] = []
+        for url in urls {
+            if let a = Self.volumeID(of: url), let b = targetVolume, !a.isEqual(b) {
+                otherDisk.append(url)
+            } else {
+                sameDisk.append(url)
+            }
+        }
+        var accepted = false
+        if !sameDisk.isEmpty { accepted = move(sameDisk, into: folder) }
+        if !otherDisk.isEmpty {
+            copy(otherDisk, into: folder)
+            accepted = true
+        }
+        return accepted
+    }
+
+    /// 从访达拖到列表的行与行之间或空白处：放进当前文件夹
+    func drop(providers: [NSItemProvider], into folder: URL) {
+        Task {
+            let urls = await FileURLData.load(from: providers)
+            if !urls.isEmpty { drop(urls: urls, into: folder) }
+        }
+    }
+
+    private static func volumeID(of url: URL) -> NSObject? {
+        (try? url.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject
     }
 
     /// 把上一次拖拽移动的项目放回原处

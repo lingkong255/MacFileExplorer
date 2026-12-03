@@ -48,6 +48,10 @@ struct FileGridView: View {
                             .contextMenu { FileContextMenu(model: model, ids: []) }
                     }
                 }
+                // 拖到文件夹图标以外的任何位置：放进当前文件夹（从访达 / 桌面拖进来时用）
+                .dropDestination(for: DraggedFiles.self) { payloads, _ in
+                    model.drop(payloads, into: model.currentURL)
+                }
                 // 先让滚动区域可获得键盘焦点，下面的按键处理才收得到事件
                 .focusable()
                 .focused($focused)

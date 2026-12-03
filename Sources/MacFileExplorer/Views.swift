@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ViewState private var model = BrowserModel()
@@ -214,14 +215,16 @@ struct FileTableView: View {
         } rows: {
             ForEach(model.items) { item in
                 // 每一行都能拖走；文件夹行还能接收拖过来的项目
-                if item.isDirectory {
-                    TableRow(item)
-                        .draggable(model.dragPayload(for: item))
-                        .dropDestination(for: DraggedFiles.self) { payloads in model.drop(payloads, into: item.url) }
-                } else {
-                    TableRow(item)
-                        .draggable(model.dragPayload(for: item))
-                }
+                // 拖到文件夹行上：放进那个文件夹；拖到文件行上：放进当前文件夹
+                TableRow(item)
+                    .draggable(model.dragPayload(for: item))
+                    .dropDestination(for: DraggedFiles.self) { payloads in
+                        model.drop(payloads, into: item.isDirectory ? item.url : model.currentURL)
+                    }
+            }
+            // 拖到行与行之间或最后一行下面的空白处：放进当前文件夹（从访达 / 桌面拖进来时用）
+            .onInsert(of: [.fileURL]) { _, providers in
+                model.drop(providers: providers, into: model.currentURL)
             }
         }
         .contextMenu(forSelectionType: String.self) { ids in
