@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "FileExplorer",
+    name: "MacFileExplorer",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "FileExplorer", path: "Sources/FileExplorer")
+        .executableTarget(name: "MacFileExplorer", path: "Sources/MacFileExplorer")
     ]
 )

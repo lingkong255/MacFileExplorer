@@ -1,4 +1,4 @@
-# FileExplorer
+# MacFileExplorer
 
 一个类似 Windows 资源管理器的 macOS 文件浏览器（SwiftUI，macOS 14+），重点是方便地显示隐藏文件和新建文件。
 
@@ -7,7 +7,7 @@
 只需要 Command Line Tools，不需要 Xcode：
 
 ```bash
-./build.sh && open build/FileExplorer.app
+./build.sh && open build/MacFileExplorer.app
 ```
 
 ## 功能与快捷键
