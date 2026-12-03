@@ -17,9 +17,12 @@ enum TableDragOut {
     private static let prefix = "MFEDragOut_"
     /// 鼠标按下时记下“如果接下来开始拖动，拖的是哪些文件”（按行的先后顺序）
     private static var pendingPaths: [String] = []
+    /// 鼠标按住的那一行
+    private static var pendingPrimary: String?
 
-    static func prepare(table: NSTableView, paths: [String]) {
+    static func prepare(table: NSTableView, paths: [String], primary: String) {
         pendingPaths = paths
+        pendingPrimary = primary
         install(on: table)
     }
 
@@ -33,6 +36,7 @@ enum TableDragOut {
         if subclass == nil, let created = objc_allocateClassPair(base, name, 0) {
             addMaskOverride(to: created, base: base)
             addBeginOverride(to: created, base: base)
+            addMovedOverride(to: created, base: base)
             objc_registerClassPair(created)
             subclass = created
         }
@@ -64,6 +68,43 @@ enum TableDragOut {
             return unsafeBitCast(originalIMP, to: Original.self)(object, selector, wrapped as NSArray, event, source)
         }
         class_addMethod(subclass, selector, imp_implementationWithBlock(block), "@@:@@@")
+    }
+
+    /// draggingSession(_:movedTo:)：拖动过程中鼠标每移动一次都会调用
+    private static func addMovedOverride(to subclass: AnyClass, base: AnyClass) {
+        let selector = #selector(NSDraggingSource.draggingSession(_:movedTo:))
+        typealias Original = @convention(c) (AnyObject, Selector, AnyObject, NSPoint) -> Void
+        // 原来的类不一定实现了这个可选方法，实现了才转发
+        let originalIMP = class_getInstanceMethod(base, selector).map(method_getImplementation)
+        let block: @convention(block) (AnyObject, AnyObject, NSPoint) -> Void = { object, session, point in
+            MainActor.assumeIsolated { restoreFileURLsIfNeeded() }
+            if let originalIMP {
+                unsafeBitCast(originalIMP, to: Original.self)(object, selector, session, point)
+            }
+        }
+        class_addMethod(subclass, selector, imp_implementationWithBlock(block), "v@:@{CGPoint=dd}")
+    }
+
+    /// 实测：拖动经过列表里其他行时，SwiftUI 会重写拖拽板，开始时补上的文件地址就没了，
+    /// 之后拖到桌面会被拒收、飞回原处。所以拖动过程中持续检查，发现文件地址没了就重新写回去。
+    private static func restoreFileURLsIfNeeded() {
+        guard !pendingPaths.isEmpty else { return }
+        let board = NSPasteboard(name: .drag)
+        guard let items = board.pasteboardItems, !items.isEmpty,
+              !items.allSatisfy({ $0.types.contains(.fileURL) }) else { return }
+
+        let customType = NSPasteboard.PasteboardType(UTType.draggedFiles.identifier)
+        let primary = pendingPrimary ?? pendingPaths[0]
+        let payload = try? JSONEncoder().encode(DraggedFiles(paths: pendingPaths, primary: primary))
+        let rewritten = pendingPaths.map { path -> NSPasteboardItem in
+            let item = NSPasteboardItem()
+            item.setString(URL(fileURLWithPath: path).absoluteString, forType: .fileURL)
+            // 私有清单放在按住的那一项上，应用内拖放继续靠它
+            if path == primary, let payload { item.setData(payload, forType: customType) }
+            return item
+        }
+        board.clearContents()
+        board.writeObjects(rewritten)
     }
 
     private static func addFileURLs(to items: [NSDraggingItem]) -> [NSDraggingItem] {

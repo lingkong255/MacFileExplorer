@@ -213,18 +213,21 @@ struct FileTableView: View {
             }
             .width(min: 80, ideal: 140)
         } rows: {
-            ForEach(model.items) { item in
-                // 每一行都能拖走；文件夹行还能接收拖过来的项目
-                // 拖到文件夹行上：放进那个文件夹；拖到文件行上：放进当前文件夹
-                TableRow(item)
-                    .draggable(model.dragPayload(for: item))
-                    .dropDestination(for: DraggedFiles.self) { payloads in
-                        model.drop(payloads, into: item.isDirectory ? item.url : model.currentURL)
-                    }
-            }
-            // 拖到行与行之间或最后一行下面的空白处：放进当前文件夹（从访达 / 桌面拖进来时用）
-            .onInsert(of: [.fileURL]) { _, providers in
-                model.drop(providers: providers, into: model.currentURL)
+            // 文件夹为空时不能挂“行间插入”：往一个没有任何行的表格里拖东西时，
+            // SwiftUI 内部计算插入位置会数组越界，整个应用崩溃。空文件夹的拖入由下面的覆盖层接收。
+            if !model.items.isEmpty {
+                ForEach(model.items) { item in
+                    // 每一行都能拖走。拖到文件夹行上：放进那个文件夹；拖到文件行上：放进当前文件夹
+                    TableRow(item)
+                        .draggable(model.dragPayload(for: item))
+                        .dropDestination(for: DraggedFiles.self) { payloads in
+                            model.drop(payloads, into: item.isDirectory ? item.url : model.currentURL)
+                        }
+                }
+                // 拖到行与行之间或最后一行下面的空白处：放进当前文件夹（从访达 / 桌面拖进来时用）
+                .onInsert(of: [.fileURL]) { _, providers in
+                    model.drop(providers: providers, into: model.currentURL)
+                }
             }
         }
         .contextMenu(forSelectionType: String.self) { ids in
@@ -242,6 +245,18 @@ struct FileTableView: View {
             return .handled
         }
         .background(BlankAreaContextMenu(model: model))
+        .overlay {
+            // 空文件夹：用一层透明视图接收拖入和右键（表头那一条留出来）
+            if model.items.isEmpty {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .dropDestination(for: DraggedFiles.self) { payloads, _ in
+                        model.drop(payloads, into: model.currentURL)
+                    }
+                    .contextMenu { FileContextMenu(model: model, ids: []) }
+                    .padding(.top, 28)
+            }
+        }
     }
 }
 

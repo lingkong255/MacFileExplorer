@@ -47,7 +47,7 @@ final class BlankAreaMenuView: NSView {
         let paths = model.selection.contains(clicked.id) && model.selection.count > 1
             ? model.selectedItems.map(\.id)
             : [clicked.id]
-        TableDragOut.prepare(table: table, paths: paths)
+        TableDragOut.prepare(table: table, paths: paths, primary: clicked.id)
     }
 
     /// 焦点在文件列表上时按空格：打开“快速查看”预览
