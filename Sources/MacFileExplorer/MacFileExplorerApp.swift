@@ -89,6 +89,10 @@ struct BrowserCommands: Commands {
                 .disabled(model == nil)
             Button("全选") { edit(#selector(NSText.selectAll(_:))) { model?.selectAll() } }
                 .keyboardShortcut("a", modifiers: .command)
+            Divider()
+            Button("查找…") { model?.searchFieldFocusRequest += 1 }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(model == nil)
         }
 
         CommandGroup(before: .toolbar) {

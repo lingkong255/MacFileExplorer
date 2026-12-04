@@ -6,6 +6,7 @@ struct ContentView: View {
     @ViewState private var model = BrowserModel()
     @ViewState private var pathText = ""
     @FocusState private var pathFieldFocused: Bool
+    @FocusState private var searchFieldFocused: Bool
 
     var body: some View {
         NavigationSplitView {
@@ -16,6 +17,13 @@ struct ContentView: View {
                 switch model.viewMode {
                 case .list: FileTableView(model: model)
                 case .icons: FileGridView(model: model)
+                }
+            }
+            .overlay {
+                if model.isSearchActive && model.items.isEmpty {
+                    Text(model.isSearching ? "正在搜索…" : "没有找到名称包含“\(model.searchText)”的项目")
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) { addressBar }
@@ -29,6 +37,7 @@ struct ContentView: View {
         .onAppear { pathText = model.currentURL.path }
         .onChange(of: model.currentURL) { _, url in pathText = url.path }
         .onChange(of: model.pathFieldFocusRequest) { _, _ in pathFieldFocused = true }
+        .onChange(of: model.searchFieldFocusRequest) { _, _ in searchFieldFocused = true }
         .alert("出错了", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -43,25 +52,57 @@ struct ContentView: View {
     /// 窗口变窄时工具栏按钮不会被它挤进右上角的 » 溢出菜单里。
     private var addressBar: some View {
         VStack(spacing: 0) {
-            TextField("路径", text: $pathText)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .focused($pathFieldFocused)
-                .onSubmit {
-                    model.navigate(toPath: pathText)
-                    pathText = model.currentURL.path
-                    pathFieldFocused = false
-                }
-                .onExitCommand {
-                    pathText = model.currentURL.path
-                    pathFieldFocused = false
-                }
-                .help("输入路径后回车跳转，支持 ~ ；⇧⌘G 聚焦")
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+            HStack(spacing: 8) {
+                TextField("路径", text: $pathText)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .focused($pathFieldFocused)
+                    .onSubmit {
+                        model.navigate(toPath: pathText)
+                        pathText = model.currentURL.path
+                        pathFieldFocused = false
+                    }
+                    .onExitCommand {
+                        pathText = model.currentURL.path
+                        pathFieldFocused = false
+                    }
+                    .help("输入路径后回车跳转，支持 ~ ；⇧⌘G 聚焦")
+                searchField
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             Divider()
         }
         .background(.bar)
+    }
+
+    /// 搜索框：在当前文件夹（含子文件夹）里按名称查找，边输入边出结果
+    private var searchField: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("搜索", text: $model.searchText)
+                .textFieldStyle(.plain)
+                .focused($searchFieldFocused)
+                .onSubmit { searchFieldFocused = false }
+                .onExitCommand {
+                    model.searchText = ""
+                    searchFieldFocused = false
+                }
+            if !model.searchText.isEmpty {
+                Button { model.searchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("清除搜索，回到文件夹")
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .frame(width: 200)
+        .background(.background, in: RoundedRectangle(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.separator) }
+        .help("在当前文件夹和子文件夹里按名称搜索；多个关键词用空格分开；⌘F 聚焦，Esc 清除")
     }
 
     @ToolbarContentBuilder
@@ -277,6 +318,15 @@ struct NameCell: View {
                 Text(item.name)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(1)
+                // 搜索结果来自不同的子文件夹，在名称后面标出它在哪里
+                if let location = model.searchLocation(of: item) {
+                    Text(location)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                }
             }
         }
         .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
@@ -351,6 +401,9 @@ struct FileContextMenu: View {
             Button("刷新") { model.reload() }
         } else {
             Button("打开") { model.open(ids: ids) }
+            if model.isSearchActive {
+                Button("显示所在文件夹") { model.showInEnclosingFolder(ids) }
+            }
             Button("快速查看") {
                 model.selection = ids
                 QuickLookController.shared.toggle(for: model)
@@ -409,7 +462,17 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Text("\(model.items.count) 项")
+            if model.isSearchActive {
+                Text("找到 \(model.items.count) 项")
+                if model.isSearching {
+                    ProgressView().controlSize(.small)
+                    Text("正在搜索…")
+                } else if model.searchTruncated {
+                    Text("结果太多，只显示前 \(BrowserModel.searchResultLimit) 项，请输入更具体的关键词")
+                }
+            } else {
+                Text("\(model.items.count) 项")
+            }
             if !model.selection.isEmpty {
                 Text("已选择 \(model.selection.count) 项")
             }

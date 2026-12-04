@@ -175,7 +175,7 @@ struct GridCell: View {
         .frame(width: FileGridView.cellWidth, height: FileGridView.cellHeight, alignment: .top)
         .opacity(item.isHidden && !isRenaming ? 0.5 : 1)
         .contentShape(Rectangle())
-        .help(item.name)
+        .help(model.isSearchActive ? item.url.path : item.name)
         .draggable(model.dragPayload(for: item))
         .modifier(FolderDropTarget(item: item, model: model, isTargeted: $dropTargeted))
     }

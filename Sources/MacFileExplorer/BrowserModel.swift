@@ -31,6 +31,25 @@ final class BrowserModel {
     /// 每次加 1，视图据此把焦点移到地址栏（⇧⌘G）
     var pathFieldFocusRequest = 0
 
+    /// 搜索框里的文字。不为空时，列表显示的是当前文件夹（含子文件夹）里名称匹配的项目
+    var searchText = "" {
+        didSet {
+            guard searchText != oldValue, !suppressSearchUpdate else { return }
+            if isSearchActive { startSearch(debounce: true) } else { endSearch() }
+        }
+    }
+    /// 搜索还在进行中
+    private(set) var isSearching = false
+    /// 结果太多，只显示了前面一部分
+    private(set) var searchTruncated = false
+    /// 每次加 1，视图据此把焦点移到搜索框（⌘F）
+    var searchFieldFocusRequest = 0
+    var isSearchActive: Bool { !searchQueryWords.isEmpty }
+    private var searchQueryWords: [String] { searchText.split(whereSeparator: \.isWhitespace).map(String.init) }
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var suppressSearchUpdate = false
+    nonisolated static let searchResultLimit = 2000
+
     private var backStack: [URL] = []
     private var forwardStack: [URL] = []
     @ObservationIgnored private var watcher: DirectoryWatcher?
@@ -51,6 +70,10 @@ final class BrowserModel {
     // MARK: - 列表
 
     func reload() {
+        if isSearchActive {
+            startSearch(debounce: false)
+            return
+        }
         do {
             let urls = try FileManager.default.contentsOfDirectory(
                 at: currentURL,
@@ -83,6 +106,118 @@ final class BrowserModel {
         }
     }
 
+    // MARK: - 搜索
+
+    /// 在当前文件夹和它的所有子文件夹里按名称查找。边找边显示，可以随时被新的搜索打断。
+    private func startSearch(debounce: Bool) {
+        searchTask?.cancel()
+        isSearching = true
+        renamingPath = nil
+        let root = currentURL
+        let words = searchQueryWords
+        let includeHidden = showHidden
+        searchTask = Task { [weak self] in
+            // 连续打字时等一小会儿再搜，避免每敲一个字都从头搜一遍
+            if debounce { try? await Task.sleep(for: .milliseconds(250)) }
+            if Task.isCancelled { return }
+            let worker = Task.detached(priority: .userInitiated) { [weak self] in
+                await Self.search(root: root, words: words, includeHidden: includeHidden) { [weak self] found in
+                    await self?.showSearchResults(found, final: false, truncated: false)
+                }
+            }
+            let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            if Task.isCancelled { return }
+            self?.showSearchResults(result.items, final: true, truncated: result.truncated)
+        }
+    }
+
+    private func showSearchResults(_ found: [FileItem], final: Bool, truncated: Bool) {
+        guard isSearchActive, !Task.isCancelled else { return }
+        items = found
+        applySort()
+        if final {
+            isSearching = false
+            searchTruncated = truncated
+            let ids = Set(items.map(\.id))
+            selection = selection.filter(ids.contains)
+        }
+    }
+
+    private func endSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        isSearching = false
+        searchTruncated = false
+        reload()
+    }
+
+    /// 清空搜索框但不触发重新读取（调用方接下来会自己读取）
+    private func clearSearch() {
+        searchTask?.cancel()
+        searchTask = nil
+        isSearching = false
+        searchTruncated = false
+        suppressSearchUpdate = true
+        searchText = ""
+        suppressSearchUpdate = false
+    }
+
+    /// 搜索时某一项所在的位置（相对当前文件夹）；不在搜索、或它就在当前文件夹里时为 nil
+    func searchLocation(of item: FileItem) -> String? {
+        guard isSearchActive else { return nil }
+        let parent = item.url.deletingLastPathComponent().path
+        let root = currentURL.path
+        guard parent != root else { return nil }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return parent.hasPrefix(prefix) ? String(parent.dropFirst(prefix.count)) : parent
+    }
+
+    /// 从搜索结果跳到某一项所在的文件夹，并选中它
+    func showInEnclosingFolder(_ ids: Set<String>) {
+        guard let first = items.first(where: { ids.contains($0.id) }) else { return }
+        let folder = first.url.deletingLastPathComponent()
+        clearSearch()
+        if folder == currentURL { reload() } else { navigate(to: folder) }
+        selection = ids.filter { URL(fileURLWithPath: $0).deletingLastPathComponent().path == folder.path }
+    }
+
+    /// 名称里包含所有关键词（不分大小写）才算匹配。不进入 .app 这类包的内部；
+    /// 没有开“显示隐藏文件”时，隐藏的文件和文件夹（连同里面的内容）都跳过。
+    nonisolated private static func search(
+        root: URL, words: [String], includeHidden: Bool,
+        progress: @Sendable ([FileItem]) async -> Void
+    ) async -> (items: [FileItem], truncated: Bool) {
+        var options: FileManager.DirectoryEnumerationOptions = [.skipsPackageDescendants]
+        if !includeHidden { options.insert(.skipsHiddenFiles) }
+        guard let enumerator = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: nil, options: options, errorHandler: { _, _ in true })
+        else { return ([], false) }
+
+        var found: [FileItem] = []
+        var lastReport = Date()
+        var reported = 0
+        var visited = 0
+        while let url = enumerator.nextObject() as? URL {
+            visited += 1
+            if visited % 256 == 0, Task.isCancelled { return (found, false) }
+            let name = url.lastPathComponent
+            let matches = words.allSatisfy {
+                name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+            }
+            if matches, let item = FileItem(url: url) {
+                found.append(item)
+                if found.count >= searchResultLimit { return (found, true) }
+            }
+            // 大文件夹要搜很久：每隔一小段时间把已经找到的先显示出来
+            if found.count > reported, Date().timeIntervalSince(lastReport) > 0.3 {
+                await progress(found)
+                reported = found.count
+                lastReport = Date()
+            }
+        }
+        return (found, false)
+    }
+
     private func startWatching() {
         watcher = DirectoryWatcher(url: currentURL) { [weak self] in
             MainActor.assumeIsolated { self?.reload() }
@@ -109,6 +244,7 @@ final class BrowserModel {
             backStack.append(currentURL)
             forwardStack.removeAll()
         }
+        clearSearch()   // 换了文件夹，上一个文件夹里的搜索就结束了
         currentURL = url
         selection = []
         renamingPath = nil
@@ -174,6 +310,7 @@ final class BrowserModel {
 
     private func create(baseName: String, ext: String?, directory: Bool) {
         renamingPath = nil
+        clearSearch()   // 新建的项目在当前文件夹里，退出搜索才能看到它并给它改名
         for n in 1...999 {
             let stem = n == 1 ? baseName : "\(baseName) \(n)"
             let name = ext.map { "\(stem).\($0)" } ?? stem
