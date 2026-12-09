@@ -1,6 +1,6 @@
 # MacFileExplorer
 
-一个类似 Windows 资源管理器的 macOS 文件浏览器（SwiftUI，macOS 14+），重点是方便地显示隐藏文件和新建文件。
+一个类似 Windows 资源管理器的 macOS 文件浏览器（SwiftUI，macOS 14+），重点是方便地显示隐藏文件、新建文件，以及把常用的文件和文件夹加入快捷访问。
 
 ## 编译运行
 
