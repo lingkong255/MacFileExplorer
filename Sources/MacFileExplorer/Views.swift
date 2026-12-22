@@ -38,6 +38,10 @@ struct ContentView: View {
         .onChange(of: model.currentURL) { _, url in pathText = url.path }
         .onChange(of: model.pathFieldFocusRequest) { _, _ in pathFieldFocused = true }
         .onChange(of: model.searchFieldFocusRequest) { _, _ in searchFieldFocused = true }
+        // 从终端等别的程序切回来时，分支可能已经在外面被换掉了
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshGit()
+        }
         .alert("出错了", isPresented: Binding(
             get: { model.errorMessage != nil },
             set: { if !$0 { model.errorMessage = nil } }
@@ -481,6 +485,15 @@ struct StatusBar: View {
                 Text(busy)
             }
             Spacer()
+            if let busy = model.gitBusy {
+                ProgressView().controlSize(.small)
+                Text(busy)
+            } else if let notice = model.gitNotice {
+                Text(notice)
+            }
+            if let git = model.gitInfo {
+                GitBranchMenu(model: model, git: git)
+            }
             if model.showHidden {
                 Label("正在显示隐藏文件", systemImage: "eye").labelStyle(.titleAndIcon)
             }
@@ -490,6 +503,74 @@ struct StatusBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(.bar)
+    }
+}
+
+// MARK: - Git
+
+/// 状态栏右侧的分支名。只有当前文件夹在 git 仓库里才出现；点它可以拉取、切换分支。
+struct GitBranchMenu: View {
+    let model: BrowserModel
+    let git: GitInfo
+
+    private var title: String {
+        var text = git.isDetached ? "未检出分支（\(git.branch)）" : git.branch
+        if git.behind > 0 { text += " ↓\(git.behind)" }
+        if git.ahead > 0 { text += " ↑\(git.ahead)" }
+        return text
+    }
+
+    var body: some View {
+        Menu {
+            GitMenuItems(model: model, git: git)
+        } label: {
+            Label(title, systemImage: "arrow.triangle.branch").labelStyle(.titleAndIcon)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("git 分支：\(git.root)\n点击可以拉取、切换分支。↓ 是远程比本地多的提交数，↑ 是本地还没推送的提交数（以上次联网时为准）")
+    }
+}
+
+/// 状态栏分支菜单和菜单栏“Git”菜单共用的内容
+struct GitMenuItems: View {
+    let model: BrowserModel
+    let git: GitInfo
+
+    private var pullTitle: String {
+        if git.isDetached { return "拉取（当前没有检出分支）" }
+        if !git.hasUpstream { return "拉取（这个分支没有对应的远程分支）" }
+        return git.behind > 0 ? "拉取（远程有 \(git.behind) 个新提交）" : "拉取"
+    }
+
+    var body: some View {
+        Button(pullTitle) { model.gitPull() }
+            .disabled(git.isDetached || !git.hasUpstream || model.gitBusy != nil)
+        Divider()
+        Section("切换分支") {
+            ForEach(git.localBranches, id: \.self) { name in
+                Button {
+                    model.gitSwitch(to: name)
+                } label: {
+                    if name == git.branch && !git.isDetached {
+                        Label(name, systemImage: "checkmark")
+                    } else {
+                        Text(name)
+                    }
+                }
+                .disabled(model.gitBusy != nil)
+            }
+            if !git.remoteBranches.isEmpty {
+                Menu("远程分支") {
+                    ForEach(git.remoteBranches, id: \.self) { branch in
+                        Button(branch.fullName) { model.gitSwitch(toRemote: branch) }
+                            .disabled(model.gitBusy != nil)
+                    }
+                }
+            }
+        }
+        Divider()
+        Button("刷新分支信息") { model.refreshGit() }
     }
 }
 

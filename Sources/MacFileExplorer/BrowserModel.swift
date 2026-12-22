@@ -70,6 +70,7 @@ final class BrowserModel {
     // MARK: - 列表
 
     func reload() {
+        refreshGit()
         if isSearchActive {
             startSearch(debounce: false)
             return
@@ -104,6 +105,132 @@ final class BrowserModel {
             }
             return false
         }
+    }
+
+    // MARK: - Git
+
+    /// 当前文件夹所在 git 仓库的分支信息；不在仓库里（或没装 git）时为 nil，相关界面随之隐藏
+    private(set) var gitInfo: GitInfo?
+    /// 正在进行的 git 操作（显示在状态栏）
+    private(set) var gitBusy: String?
+    /// 上一次 git 操作的结果提示，几秒后自动消失
+    private(set) var gitNotice: String?
+    @ObservationIgnored private var gitRefreshing = false
+    @ObservationIgnored private var gitRefreshPending = false
+    @ObservationIgnored private var gitNoticeTask: Task<Void, Never>?
+
+    /// 重新读取分支信息。git 命令在后台运行；短时间内多次调用会合并成一次。
+    func refreshGit() {
+        let directory = currentURL.path
+        // 先用“往上找 .git”快速判断，不在仓库里就不用启动 git
+        guard let root = Git.findRoot(from: directory) else {
+            gitInfo = nil
+            return
+        }
+        if gitInfo?.root != root { gitInfo = nil }   // 换了仓库，别显示上一个仓库的分支
+        if gitRefreshing {
+            gitRefreshPending = true
+            return
+        }
+        gitRefreshing = true
+        Task {
+            let info = await Task.detached { Git.info(for: directory) }.value
+            gitRefreshing = false
+            if gitRefreshPending {
+                gitRefreshPending = false
+                refreshGit()
+            } else if currentURL.path == directory {
+                gitInfo = info
+            }
+        }
+    }
+
+    /// 拉取当前分支
+    func gitPull() {
+        guard let git = gitInfo else { return }
+        runGit("正在拉取…", in: git.root) { root in
+            Git.pull(in: root)
+        } done: { [weak self] result in
+            guard let self else { return }
+            if result.ok {
+                let upToDate = result.output.localizedCaseInsensitiveContains("up to date")
+                    || result.output.contains("最新")
+                showGitNotice(upToDate ? "已经是最新" : "拉取完成")
+            } else {
+                errorMessage = "拉取失败：\n\(result.output)" + Self.pullHint(for: result.output)
+            }
+        }
+    }
+
+    /// 切换到本地分支
+    func gitSwitch(to branch: String) {
+        guard let git = gitInfo, branch != git.branch || git.isDetached else { return }
+        runGit("正在切换到 \(branch)…", in: git.root) { root in
+            Git.switchBranch(branch, in: root)
+        } done: { [weak self] result in
+            self?.finishSwitch(result, name: branch)
+        }
+    }
+
+    /// 切换到只在远程有的分支（会在本地建一个同名分支）
+    func gitSwitch(toRemote branch: GitRemoteBranch) {
+        guard let git = gitInfo else { return }
+        runGit("正在切换到 \(branch.localName)…", in: git.root) { root in
+            Git.switchToRemoteBranch(branch, in: root)
+        } done: { [weak self] result in
+            self?.finishSwitch(result, name: branch.localName)
+        }
+    }
+
+    private func finishSwitch(_ result: GitResult, name: String) {
+        if result.ok {
+            showGitNotice("已切换到 \(name)")
+        } else {
+            errorMessage = "切换分支失败：\n\(result.output)"
+                + "\n\n如果提示有未提交的改动会被覆盖，请先提交或暂存这些改动，再切换。"
+        }
+    }
+
+    private func runGit(_ message: String, in root: String,
+                        _ work: @escaping @Sendable (String) -> GitResult,
+                        done: @escaping @MainActor (GitResult) -> Void) {
+        guard gitBusy == nil else { return }
+        gitBusy = message
+        gitNotice = nil
+        Task {
+            let result = await Task.detached { work(root) }.value
+            gitBusy = nil
+            done(result)
+            reload()   // 文件可能变了；reload 里也会重新读取分支信息
+        }
+    }
+
+    private func showGitNotice(_ text: String) {
+        gitNotice = text
+        gitNoticeTask?.cancel()
+        gitNoticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { self?.gitNotice = nil }
+        }
+    }
+
+    /// 根据 git 的报错补一句人话
+    private static func pullHint(for output: String) -> String {
+        let text = output.lowercased()
+        if text.contains("could not read username") || text.contains("authentication failed")
+            || text.contains("permission denied") || text.contains("terminal prompts disabled") {
+            return "\n\n这台电脑还没有登录这个远程仓库。请先在终端里配置好登录（令牌或 SSH 密钥），应用不会经手密码。"
+        }
+        if text.contains("not possible to fast-forward") || text.contains("diverging") || text.contains("divergent") {
+            return "\n\n本地和远程各自有新的提交，需要合并。应用只做不会产生冲突的拉取，这种情况请在终端里处理。"
+        }
+        if text.contains("would be overwritten") {
+            return "\n\n有未提交的改动会被覆盖，请先提交或暂存这些改动，再拉取。"
+        }
+        if text.contains("could not resolve host") || text.contains("unable to access") || text.contains("timed out") {
+            return "\n\n连不上远程仓库，请检查网络。"
+        }
+        return ""
     }
 
     // MARK: - 搜索

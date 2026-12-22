@@ -114,6 +114,15 @@ struct BrowserCommands: Commands {
             Divider()
         }
 
+        CommandMenu("Git") {
+            if let model, let git = model.gitInfo {
+                GitMenuItems(model: model, git: git)
+            } else {
+                Button("当前文件夹不在 git 仓库里") {}
+                    .disabled(true)
+            }
+        }
+
         CommandMenu("前往") {
             Button("后退") { model?.goBack() }
                 .keyboardShortcut("[", modifiers: .command)

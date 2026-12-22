@@ -33,6 +33,7 @@ macOS 上的文件浏览器，类似 Windows 资源管理器。原生 SwiftUI �
 | `GridView.swift` | 图标视图和缩略图 |
 | `BlankAreaMenu.swift` | 列表空白处的右键菜单、空格预览、拖出前的准备（AppKit 事件监听） |
 | `DragDrop.swift` | 拖拽携带的内容 `DraggedFiles` |
+| `Git.swift` | git 逻辑：调用系统的 `git` 命令并解析输出。不依赖界面代码，便于将来移植到 Windows 版 |
 | `TableDragOut.swift` | 让列表和图标视图能把文件拖到访达 / 桌面 |
 | `QuickLook.swift`、`QuickAccess.swift`、`Clipboard.swift`、`FileItem.swift` | 快速查看、快捷访问、剪贴板、文件条目 |
 
