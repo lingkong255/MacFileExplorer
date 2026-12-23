@@ -21,6 +21,15 @@ struct GitInfo: Equatable, Sendable {
     var localBranches: [String]
     /// 只在远程有、本地还没有的分支
     var remoteBranches: [GitRemoteBranch]
+    /// 远程仓库（名字和地址）；当前分支对应的那个排在最前
+    var remotes: [GitRemote]
+}
+
+struct GitRemote: Equatable, Hashable, Sendable {
+    /// 远程的名字，如 origin
+    var name: String
+    /// 拉取用的地址
+    var url: String
 }
 
 struct GitRemoteBranch: Equatable, Hashable, Sendable {
@@ -98,7 +107,30 @@ enum Git {
         remotes = remotes.filter { !localSet.contains($0.localName) && seen.insert($0.localName).inserted }
 
         return GitInfo(root: root, branch: branch, isDetached: detached, hasUpstream: hasUpstream,
-                       ahead: ahead, behind: behind, localBranches: locals, remoteBranches: remotes)
+                       ahead: ahead, behind: behind, localBranches: locals, remoteBranches: remotes,
+                       remotes: remoteList(in: root, branch: detached ? nil : branch))
+    }
+
+    /// 远程仓库列表。`git remote -v` 每个远程输出两行（fetch / push），这里取 fetch 那行的地址。
+    private static func remoteList(in root: String, branch: String?) -> [GitRemote] {
+        let listing = run(["remote", "-v"], in: root)
+        guard listing.ok else { return [] }
+        var remotes: [GitRemote] = []
+        for line in listing.output.split(separator: "\n") where line.hasSuffix("(fetch)") {
+            // 格式：名字<Tab>地址 (fetch)
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let url = parts[1].dropLast("(fetch)".count).trimmingCharacters(in: .whitespaces)
+            if !url.isEmpty { remotes.append(GitRemote(name: String(parts[0]), url: url)) }
+        }
+        // 当前分支跟踪的远程排最前
+        if let branch {
+            let tracked = run(["config", "--get", "branch.\(branch).remote"], in: root)
+            if tracked.ok, let index = remotes.firstIndex(where: { $0.name == tracked.output }), index > 0 {
+                remotes.insert(remotes.remove(at: index), at: 0)
+            }
+        }
+        return remotes
     }
 
     /// 拉取。只做“快进”：本地没有新提交时把远程的新提交接上来。

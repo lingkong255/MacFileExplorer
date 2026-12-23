@@ -570,6 +570,19 @@ struct GitMenuItems: View {
             }
         }
         Divider()
+        if git.remotes.count == 1, let remote = git.remotes.first {
+            Button("拷贝远程地址") { model.copyGitRemoteURL(remote) }
+        } else if git.remotes.count > 1 {
+            // 有多个远程时让用户选拷贝哪一个
+            Menu("拷贝远程地址") {
+                ForEach(git.remotes, id: \.self) { remote in
+                    Button(remote.name) { model.copyGitRemoteURL(remote) }
+                }
+            }
+        } else {
+            Button("拷贝远程地址（这个仓库没有远程）") {}
+                .disabled(true)
+        }
         Button("刷新分支信息") { model.refreshGit() }
     }
 }

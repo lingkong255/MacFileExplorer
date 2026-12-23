@@ -182,6 +182,13 @@ final class BrowserModel {
         }
     }
 
+    /// 把远程仓库地址拷贝到剪贴板
+    func copyGitRemoteURL(_ remote: GitRemote) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(remote.url, forType: .string)
+        showGitNotice("已拷贝远程地址")
+    }
+
     private func finishSwitch(_ result: GitResult, name: String) {
         if result.ok {
             showGitNotice("已切换到 \(name)")
